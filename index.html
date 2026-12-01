@@ -1,0 +1,86 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pixel MAP · AE 脚本生成器</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101416;color:#eff3ef;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}header,main,footer{max-width:1060px;margin:auto;padding:24px}header{border-bottom:1px solid #35403f;display:flex;justify-content:space-between;align-items:center}strong{letter-spacing:-1px;font-size:25px}strong i{color:#94e8be}small,footer,p{color:#acb9b5}h1{font-size:clamp(32px,5vw,54px);letter-spacing:-2px;margin:30px 0 0}main>p{margin:4px 0 28px}.panels{display:grid;grid-template-columns:1fr 1.2fr;gap:16px}article{background:#192021;border:1px solid #374342;border-radius:15px;padding:22px}h2{font-size:17px;margin:0 0 18px}.drop{display:grid;place-content:center;text-align:center;background:#202b29;color:#dcf9e8;border:1px dashed #648777;border-radius:10px;min-height:145px;cursor:pointer;position:relative}.drop:focus-within,.over{outline:2px solid #94e8be}.drop input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}button{background:#a4f3c9;color:#15221a;border:0;border-radius:8px;font-weight:700;width:100%;font-size:16px;padding:13px;cursor:pointer}button:disabled{opacity:.4;cursor:default}output{display:block;min-height:46px;padding:10px 0;overflow-wrap:anywhere}canvas{width:100%;height:240px;display:block;background:#111718;border-radius:6px}footer{font-size:13px}@media(max-width:700px){.panels{grid-template-columns:1fr}header,main,footer{padding:16px}}
+</style><header><strong>Pixel <i>MAP</i></strong><small>LED MAP STUDIO by yukliu.cn</small></header><main><h1>AE 脚本生成器</h1><p>导入 Resolume Arena 映射，生成共享预合成与逐屏遮罩。</p><section class="panels"><article><h2>导入 XML</h2><label class="drop" id="drop"><b>选择或拖入 XML 文件</b><small>Resolume Arena · Advanced Output</small><input id="file" type="file" accept=".xml" aria-label="选择 XML 文件"></label><output id="status" role="status">等待选择文件</output><button id="save" disabled>生成 AE 脚本 ↓</button></article><article><h2>输入画布预览</h2><canvas id="preview" width="1000" height="500"></canvas><small id="info">选择文件后显示切片轮廓与编号</small></article></section><p>将下载的 JSX 与解压后的 Pixelmap_Images 文件夹放在同一目录，在 AE 中选择「文件 → 脚本 → 运行脚本文件」。</p></main><footer>「输入」汇总图片 ·「输出」按输入位置逐屏遮罩</footer>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+let model, revision=0;
+function parse(xml){
+ const doc=new DOMParser().parseFromString(xml,'application/xml');
+ if(doc.querySelector('parsererror'))throw Error('XML 格式错误，请重新导出。');
+ const size=doc.querySelector('ScreenSetup > CurrentCompositionTextureSize');
+ const width=Number(size?.getAttribute('width')),height=Number(size?.getAttribute('height'));
+ if(![width,height].every(n=>Number.isInteger(n)&&n>=4&&n<=30000))throw Error('输入画布尺寸缺失或超出 AE 范围。');
+ const slices=Array.from(doc.querySelectorAll('ScreenSetup screens Slice'),(s,i)=>{
+ const name=s.querySelector('Params[name="Common"] > Param[name="Name"]')?.getAttribute('value')||'Slice '+(i+1);
+ const points=Array.from(s.querySelectorAll('InputRect > v'),v=>['x','y'].map(k=>v.getAttribute(k)?.trim()?Number(v.getAttribute(k)):NaN));
+ if(points.length!==4||!points.flat().every(Number.isFinite))throw Error(name+' 缺少有效的输入四角坐标。');
+ return {name,points};
+ });
+ if(!slices.length)throw Error('未找到 Slice 切片。');
+ return {width,height,slices};
+}
+function draw(m){
+ const c=el('preview'),g=c.getContext('2d');g.clearRect(0,0,c.width,c.height);
+ if(!m)return;
+ const k=Math.min(952/m.width,450/m.height),x=(1000-m.width*k)/2,y=(500-m.height*k)/2;
+ g.strokeStyle='#67756f';g.strokeRect(x,y,m.width*k,m.height*k);
+ m.slices.forEach(({points},i)=>{g.beginPath();points.forEach(([a,b],j)=>g[j?'lineTo':'moveTo'](x+a*k,y+b*k));g.closePath();g.fillStyle='#285444';g.fill();g.strokeStyle='#96edc0';g.stroke();g.fillStyle='white';g.font='15px monospace';g.textAlign='center';g.fillText(i+1,x+k*points.reduce((n,p)=>n+p[0],0)/4,y+k*points.reduce((n,p)=>n+p[1],0)/4+4)});
+}
+async function load(f){
+ const id=++revision;model=null;el('save').disabled=true;draw(null);el('info').textContent='';
+ if(!f)return;
+ try{const m=parse(await f.text());if(id!==revision)return;model=m;model.title=f.name.replace(/\.xml$/i,'');draw(m);el('status').textContent=f.name;el('info').textContent=m.width+' × '+m.height+' px · '+m.slices.length+' 个切片';el('save').disabled=false}
+ catch(e){if(id===revision)el('status').textContent=e.message}
+}
+el('file').onchange=e=>load(e.target.files[0]);el('drop').ondragover=e=>{e.preventDefault();el('drop').classList.add('over')};el('drop').ondragleave=()=>el('drop').classList.remove('over');el('drop').ondrop=e=>{e.preventDefault();el('drop').classList.remove('over');load(e.dataTransfer.files[0])};
+// This function is serialized into the JSX. Keep its syntax ExtendScript-compatible.
+function buildAE(m){
+ var folder=new Folder(new File($.fileName).parent.fsName+'/Pixelmap_Images');
+ if(!folder.exists)folder=Folder.selectDialog('选择切片图片所在文件夹');
+ if(!folder)return;
+ var files=folder.getFiles(), matched=[], missing=[],i,j;
+ for(i=0;i<m.slices.length;i++){
+  var name=m.slices[i].name, prefix=(i<9?'0':'')+(i+1)+'_',best=0,chosen=null;
+  for(j=0;j<files.length;j++){
+   if(!(files[j] instanceof File))continue;
+   var fn=File.decode(files[j].name);
+   if(!/\.(png|jpe?g|tiff?|psd)$/i.test(fn))continue;
+   var stem=fn.replace(/\.[^.]+$/,'').toLowerCase(),key=name.toLowerCase();
+   var rank=stem===prefix+key?3:stem===key?2:stem.replace(/^\d+_/,'')===key?1:0;
+   if(rank>best){best=rank;chosen=files[j]}else if(rank&&rank===best){chosen=null}
+  }
+  if(!chosen)missing.push(prefix+name+'.png');matched.push(chosen);
+ }
+ if(missing.length){alert('以下图片缺失或重名，请核对后重新运行：\n'+missing.join('\n'));return}
+ app.beginUndoGroup('Pixel MAP · '+m.title);
+ try{
+ var project=app.project||app.newProject(),group=project.items.addFolder(m.title),assets=group.items.addFolder('图片');
+ var input=group.items.addComp('输入',m.width,m.height,1,10,25),out=group.items.addComp('输出',m.width,m.height,1,10,25);
+ for(i=m.slices.length-1;i>=0;i--){
+  var s=m.slices[i],p=s.points,opts=new ImportOptions(matched[i]);opts.sequence=false;opts.importAs=ImportAsType.FOOTAGE;
+  var img=project.importFile(opts);img.parentFolder=assets;
+  var layer=input.layers.add(img);layer.name=s.name;
+  layer.anchorPoint.setValue([0,0]);layer.position.setValue(p[0]);
+  var dx=p[1][0]-p[0][0],dy=p[1][1]-p[0][1],ex=p[3][0]-p[0][0],ey=p[3][1]-p[0][1],w=Math.sqrt(dx*dx+dy*dy),h=Math.sqrt(ex*ex+ey*ey);
+  if(w*h>0&&Math.abs(dx*ex+dy*ey)<0.00001*w*h&&Math.abs(p[2][0]-p[1][0]-ex)<0.02&&Math.abs(p[2][1]-p[1][1]-ey)<0.02){
+   layer.scale.setValue([100*w/img.width,(dx*ey-dy*ex<0?-100:100)*h/img.height]);layer.rotation.setValue(Math.atan2(dy,dx)*180/Math.PI);
+  }else{
+   var pin=layer.property('ADBE Effect Parade').addProperty('ADBE Corner Pin'),order=[0,1,3,2];
+   for(j=0;j<4;j++){var pt=p[order[j]];pin.property(j+1).setValue([pt[0]-p[0][0],pt[1]-p[0][1]])}
+  }
+  var copy=out.layers.add(input);copy.name=s.name;
+  var mask=copy.property('ADBE Mask Parade').addProperty('ADBE Mask Atom'),shape=new Shape();
+  shape.vertices=p;shape.inTangents=[[0,0],[0,0],[0,0],[0,0]];shape.outTangents=[[0,0],[0,0],[0,0],[0,0]];shape.closed=true;
+  mask.name=s.name;mask.maskMode=MaskMode.ADD;mask.property('ADBE Mask Shape').setValue(shape);
+ }
+ out.openInViewer();
+ }catch(e){alert('创建失败：'+e.toString()+'\n可撤销本次创建。')}finally{app.endUndoGroup()}
+}
+el('save').onclick=()=>{
+ const data=JSON.stringify(model).replace(/[^\x20-\x7e]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+ const url=URL.createObjectURL(new Blob(['\uFEFF#target aftereffects\n('+buildAE.toString()+')('+data+');'],{type:'application/octet-stream'}));
+ const a=document.createElement('a');a.href=url;a.download=model.title+'_AE.jsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
+</script></html>
